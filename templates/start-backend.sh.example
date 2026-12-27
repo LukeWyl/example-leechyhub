@@ -1,0 +1,72 @@
+#!/system/bin/sh
+# 通用手机端后端启动骨架（幂等）。请替换所有尖括号占位符。
+# 建议由开机自启模块在用户解锁后调用。
+
+PREFIX="<TERMUX_PREFIX>"
+HOME_DIR="<TERMUX_HOME>"
+APP_DIR="$HOME_DIR/<APP_DIR_NAME>"
+DATADIR="$PREFIX/var/lib/mysql"
+SOCKET="$DATADIR/mysql.sock"
+
+export PREFIX
+export HOME="$HOME_DIR"
+export PATH="$PREFIX/bin:/system/bin:/system/xbin:$PATH"
+unset LD_LIBRARY_PATH
+export TMPDIR="$PREFIX/tmp"
+
+mkdir -p "$PREFIX/tmp" "$APP_DIR" 2>/dev/null
+chmod 1777 "$PREFIX/tmp" 2>/dev/null
+
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$APP_DIR/boot.log"; }
+log "=== autostart begin ==="
+
+# 仅在数据库未运行时清理残留 socket / pid
+if ! pidof mysqld >/dev/null 2>&1 && ! pidof mariadbd >/dev/null 2>&1; then
+  rm -f "$SOCKET" "$DATADIR"/*.pid 2>/dev/null
+fi
+
+# 监听所有网卡；访问控制依靠数据库账号 Host 白名单
+MYSQL_BIND="${MYSQL_BIND:-0.0.0.0}"
+if ! pidof mysqld >/dev/null 2>&1 && ! pidof mariadbd >/dev/null 2>&1; then
+  log "starting database"
+  "$PREFIX/bin/nohup" "$PREFIX/bin/mysqld_safe" --user=root --datadir="$DATADIR" \
+    --bind-address="$MYSQL_BIND" --port="<DB_PORT>" --socket="$SOCKET" \
+    > "$APP_DIR/mysql.log" 2>&1 &
+fi
+
+i=0
+DB_OK=0
+while [ "$i" -lt 90 ]; do
+  if "$PREFIX/bin/mysqladmin" --socket="$SOCKET" -u root ping >/dev/null 2>&1; then
+    DB_OK=1
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "$DB_OK" -ne 1 ]; then
+  log "ERROR: database did not become ready"
+  exit 1
+fi
+log "database ready"
+
+# API：仅在端口未监听时启动
+if ! "$PREFIX/bin/curl" -fsS -m 2 "http://127.0.0.1:<API_PORT>/api/health" >/dev/null 2>&1; then
+  log "starting API"
+  ( cd "$APP_DIR/server" || exit 1
+    "$PREFIX/bin/nohup" "$PREFIX/bin/node" index.js > "$APP_DIR/api.log" 2>&1 & )
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if "$PREFIX/bin/curl" -fsS -m 2 "http://127.0.0.1:<API_PORT>/api/health" >/dev/null 2>&1; then
+      log "API ready"
+      break
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+else
+  log "API already listening"
+fi
+
+# TODO: 按需追加 SSH、内网穿透管理页、私有组网 Funnel 的启动逻辑
+log "=== autostart end ==="

@@ -1,0 +1,48 @@
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# 数据库与备份
+*.sql
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+seed.sql
+
+# 日志与临时文件
+*.log
+*.tmp
+.tmp-*/
+logs/
+
+# 构建产物与依赖
+node_modules/
+dist/
+build/
+.wrangler/
+
+# IDE 私有配置
+.idea/
+.vscode/
+*.code-workspace
+
+# 图片与办公文档（避免误传含隐私的截图/表格）
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.xlsx
+*.xls
+*.csv
+*.zip
+*.tar.gz
+
+# 操作系统
+.DS_Store
+Thumbs.db

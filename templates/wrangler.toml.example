@@ -1,0 +1,26 @@
+name = "<YOUR_WORKER_NAME>"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+# 静态资源目录
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# 兜底数据库（仅在上游自建设备不可用时读取）
+[[d1_databases]]
+binding = "DB"
+database_name = "<YOUR_D1_NAME>"
+database_id = "<YOUR_D1_ID>"
+
+[vars]
+ENVIRONMENT = "production"
+
+# 路由与域名按自己账户配置
+[[routes]]
+pattern = "<YOUR_DOMAIN>/*"
+zone_name = "<YOUR_ZONE>"
+
+# 敏感值请用命令设置，不要写在本文件里：
+#   wrangler secret put UPSTREAM_ORIGIN
+#   wrangler secret put SESSION_SECRET

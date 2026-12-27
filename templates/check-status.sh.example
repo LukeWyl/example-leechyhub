@@ -1,0 +1,38 @@
+#!/system/bin/sh
+# 通用服务健康检查骨架。普通用户 uid 看不到 root 进程时，以端口与 HTTP 探测为准。
+
+API_PORT="<API_PORT>"
+DB_PORT="<DB_PORT>"
+HEALTH_URL="http://127.0.0.1:$API_PORT/api/health"
+
+run_priv() {
+  if command -v su >/dev/null 2>&1; then
+    su -c "$1" 2>/dev/null
+  else
+    sh -c "$1" 2>/dev/null
+  fi
+}
+
+echo "=== 1. Processes ==="
+run_priv "ps -ef" | grep -E 'mariadbd|node' | grep -v grep || echo "  WARN: no matching process (or no root)"
+
+echo "=== 2. Listening ports ==="
+run_priv "ss -ltnp" | grep -E ":$DB_PORT|:$API_PORT" || echo "  FAIL: expected ports not listening"
+
+echo "=== 3. API health ==="
+BODY=$(curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null)
+if [ -n "$BODY" ]; then
+  echo "  PASS: $BODY"
+else
+  echo "  FAIL: $HEALTH_URL unreachable"
+fi
+
+echo "=== 4. Database ping ==="
+if run_priv "mysqladmin --socket=<SOCKET_PATH> -u root ping" >/dev/null 2>&1; then
+  echo "  PASS"
+else
+  echo "  FAIL (check socket path / privileges)"
+fi
+
+echo "=== 5. Recent API log ==="
+run_priv "tail -5 <APP_DIR>/api.log" 2>/dev/null || echo "  (unavailable)"
