@@ -19,6 +19,7 @@ open-source-pack/
     ├── env.example                    环境变量模板（全占位符）
     ├── wrangler.toml.example          Edge Worker 配置模板
     ├── start-backend.sh.example       手机端开机自启脚本骨架
+    ├── watchdog.sh.example            定时健康检查与自动重启守护骨架
     ├── check-status.sh.example        服务健康检查脚本骨架
     ├── scan-secrets.sh                发布前敏感词扫描工具
     └── .gitignore.example             推荐忽略规则

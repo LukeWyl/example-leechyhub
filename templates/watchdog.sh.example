@@ -1,0 +1,124 @@
+#!/system/bin/sh
+# Periodic backend watchdog skeleton (run as root from Magisk late_start service.sh).
+# Replace every <PLACEHOLDER> before use. See docs/01-mobile-backend-architecture.md.
+#
+# service.sh can launch it detached after start-backend.sh:
+#   "$TERMUX_BIN/nohup" "$MODDIR/watchdog.sh" </dev/null >/dev/null 2>&1 &
+
+MODDIR=${0%/*}
+TERMUX_BIN=<TERMUX_BIN>                 # e.g. /data/data/<TERMUX_PACKAGE>/files/usr/bin
+APP_HOME=<APP_HOME>                     # e.g. <TERMUX_HOME>/<APP_DIR>
+API_HEALTH_URL=<API_HEALTH_URL>         # e.g. http://127.0.0.1:<API_PORT>/api/health
+API_ENTRY=<API_ENTRY>                   # e.g. index.js
+LOG=<LOG_DIR>/watchdog.log              # e.g. /data/local/tmp/<APP_NAME>-watchdog.log
+PID_FILE=<LOG_DIR>/watchdog.pid
+INTERVAL=${WATCHDOG_INTERVAL:-30}       # seconds between checks
+FAIL_LIMIT=${WATCHDOG_FAIL_LIMIT:-2}    # consecutive failures before recovery
+
+log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null
+  SIZE=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+  if [ "$SIZE" -gt 262144 ]; then
+    tail -n 120 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG" 2>/dev/null
+  fi
+}
+
+health_ok() {
+  OUT=$("$TERMUX_BIN/curl" -fsS --max-time 5 "$API_HEALTH_URL" 2>/dev/null) || return 1
+  case "$OUT" in
+    *'"ok":true'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Only stop API processes whose command line matches API_ENTRY, never unrelated node processes.
+kill_stale_api() {
+  for p in $(pidof node 2>/dev/null); do
+    CMD=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+    case "$CMD" in
+      *"$API_ENTRY"*) kill "$p" 2>/dev/null ;;
+    esac
+  done
+}
+
+recover() {
+  log "WARN: API unhealthy, starting recovery"
+  if ! pidof mariadbd >/dev/null 2>&1 && ! pidof mysqld >/dev/null 2>&1; then
+    log "database down, invoking start-backend.sh"
+    "$MODDIR/start-backend.sh" >> "$LOG" 2>&1
+  else
+    kill_stale_api
+    sleep 1
+    ( cd "$APP_HOME" && "$TERMUX_BIN/nohup" "$TERMUX_BIN/node" "$API_ENTRY" \
+        >> "$APP_HOME/api.log" 2>&1 & )
+    log "API process relaunched"
+  fi
+  i=0
+  while [ "$i" -lt 20 ]; do
+    sleep 1
+    if health_ok; then
+      log "OK: API recovered"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  log "ERROR: API still unhealthy after recovery"
+  return 1
+}
+
+if [ "$1" = "--status" ]; then
+  WPID=$(cat "$PID_FILE" 2>/dev/null)
+  if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null; then
+    echo "watchdog: RUNNING (pid=$WPID)"
+  else
+    echo "watchdog: NOT RUNNING"
+  fi
+  if health_ok; then echo "api: HEALTHY"; else echo "api: DOWN"; fi
+  tail -n 10 "$LOG" 2>/dev/null
+  exit 0
+fi
+
+if [ "$1" != "--once" ]; then
+  OLDPID=$(cat "$PID_FILE" 2>/dev/null)
+  if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then
+    CMD=$(tr '\0' ' ' < "/proc/$OLDPID/cmdline" 2>/dev/null)
+    case "$CMD" in
+      *watchdog.sh*) exit 0 ;;
+    esac
+  fi
+  echo $$ > "$PID_FILE" 2>/dev/null
+fi
+
+if [ "$1" = "--once" ]; then
+  if health_ok; then echo "API OK"; exit 0; fi
+  recover
+  exit $?
+fi
+
+log "watchdog started (pid=$$, interval=${INTERVAL}s, fail_limit=${FAIL_LIMIT})"
+FAILS=0
+while :; do
+  sleep "$INTERVAL"
+  # Single-instance guard: step down if another live watchdog owns the pid file.
+  if [ -f "$PID_FILE" ]; then
+    CURPID=$(cat "$PID_FILE" 2>/dev/null)
+    if [ -n "$CURPID" ] && [ "$CURPID" != "$$" ] && kill -0 "$CURPID" 2>/dev/null; then
+      CMD=$(tr '\0' ' ' < "/proc/$CURPID/cmdline" 2>/dev/null)
+      case "$CMD" in
+        *watchdog.sh*) log "another watchdog owns pid file ($CURPID), exiting"; exit 0 ;;
+      esac
+    fi
+  fi
+  echo $$ > "$PID_FILE" 2>/dev/null
+  if health_ok; then
+    FAILS=0
+  else
+    FAILS=$((FAILS + 1))
+    if [ "$FAILS" -ge "$FAIL_LIMIT" ]; then
+      recover || log "WARN: will retry in ${INTERVAL}s"
+      FAILS=0
+    else
+      log "health check failed ($FAILS/$FAIL_LIMIT)"
+    fi
+  fi
+done
